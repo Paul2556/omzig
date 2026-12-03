@@ -2,6 +2,7 @@ import { describe, expect, test, vi } from "vitest";
 import { YoutubeTranscriptDisabledError, fetchTranscript, listLanguages } from "youtube-transcript-plus";
 import { startApi } from "./test/harness.ts";
 import { stubAi } from "./test/stub-ai.ts";
+import * as safeFetch from "./safe-fetch.ts";
 
 vi.mock("youtube-transcript-plus", async (original) => ({
   ...(await original<typeof import("youtube-transcript-plus")>()),
@@ -107,8 +108,11 @@ describe("making a deck with AI", () => {
   });
 
   test("from a web page, keeping the article and dropping the page chrome", async () => {
-    const { api, ai, paul, generate, sentText } = await setup();
-    const res = await generate({ url: `${ai.origin}/article` });
+    const { api, paul, generate, sentText } = await setup();
+    // Stub the external network boundary, not the article extraction or deck generation.
+    const fetchHtml = vi.spyOn(safeFetch, "fetchPublicHtml").mockResolvedValueOnce(article);
+    const res = await generate({ url: "https://example.org/article" });
+    fetchHtml.mockRestore();
     expect(res.status).toBe(201);
     expect(sentText()).toContain("Mitochondria make ATP");
     expect(sentText()).not.toContain("Shop | Login");

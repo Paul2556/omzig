@@ -70,8 +70,11 @@ export function Create() {
     if (!list) return;
     // Copy now: the FileList empties when the input is reset, before React runs the updater.
     const added = Array.from(list);
-    setError(null);
-    setFiles((prev) => [...prev, ...added].slice(0, 20));
+    const valid = added.filter((file) => file.size <= 10 * 1024 * 1024);
+    const combined = [...files, ...valid];
+    setFiles(combined.slice(0, 5));
+    setError(valid.length !== added.length ? "Files must be 10 MB or smaller." :
+      combined.length > 5 ? "You can upload at most 5 files at once." : null);
   }
 
   function drop(e: DragEvent) {
@@ -194,7 +197,7 @@ export function Create() {
               />
               <span className="dropzone-emoji" aria-hidden="true">📚</span>
               <span className="dropzone-title">{files.length ? "Add more files" : "Choose files or drop them here"}</span>
-              <span className="dropzone-note">PDFs, .txt and .md notes, or photos of pages</span>
+              <span className="dropzone-note">PDFs, notes or photos · up to 5 files, 10 MB each</span>
             </label>
             {files.length > 0 && (
               <ul className="file-list">

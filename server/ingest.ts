@@ -9,6 +9,7 @@ import {
   YoutubeTranscriptVideoUnavailableError,
 } from "youtube-transcript-plus";
 import { HttpError } from "./http.ts";
+import { fetchPublicHtml } from "./safe-fetch.ts";
 
 /**
  * Turns what the user handed in (pasted text, uploaded files, a web address or YouTube link) into material for
@@ -19,7 +20,6 @@ export type Upload = { originalname: string; mimetype: string; buffer: Buffer };
 export type Material = { text: string; images: string[]; sourceLabel: string };
 
 const IMAGE_TYPES = new Set(["image/jpeg", "image/png", "image/webp", "image/gif"]);
-const MAX_PAGE_BYTES = 10 * 1024 * 1024;
 
 async function fileText(file: Upload): Promise<string> {
   const name = file.originalname.toLowerCase();
@@ -96,11 +96,7 @@ export async function fetchArticle(address: string): Promise<{ title: string; te
 
   let html: string;
   try {
-    const res = await fetch(url, { signal: AbortSignal.timeout(20_000), headers: { accept: "text/html,*/*" } });
-    if (!res.ok) throw new Error(String(res.status));
-    const body = await res.arrayBuffer();
-    if (body.byteLength > MAX_PAGE_BYTES) throw new HttpError(413, "page_too_big", "That page is too big to read.");
-    html = new TextDecoder().decode(body);
+    html = await fetchPublicHtml(url);
   } catch (err) {
     if (err instanceof HttpError) throw err;
     throw new HttpError(502, "page_unreachable", `Couldn't open ${url.host}. Check the address, or paste the text instead.`);

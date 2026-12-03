@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest";
 import { readAiConfig } from "./ai.ts";
-import { aiSpendToday, checkAiAllowed, recordAiCall, type AiCaller } from "./ai-limits.ts";
+import { aiSpendToday, checkAiAllowed, recordAiCall, withAiAllowance, type AiCaller } from "./ai-limits.ts";
 import { openDb } from "./db.ts";
 
 const config = readAiConfig({ AI_API_KEY: "k", AI_DAILY_GRADE: "3", AI_PRICE_INPUT_PER_M: "0.30", AI_PRICE_OUTPUT_PER_M: "1.20" });
@@ -93,4 +93,30 @@ describe("AI daily caps", () => {
     recordAiCall(db, alex, "grade", { inputTokens: 9_000_000, outputTokens: 0 }, new Date(2026, 11, 1, 12));
     expect(aiSpendToday(db, config, noon)).toEqual({ calls: 2, inputTokens: 1_500_000, outputTokens: 100_000, usd: 0.57 });
   });
+});
+
+test("concurrent requests cannot race past a one-call cap", async () => {
+  const { db, paul, alex } = setup();
+  const limited = { ...config, caps: { ...config.caps, grade: 1 } };
+  let finish!: () => void;
+  const gate = new Promise<void>((resolve) => { finish = resolve; });
+  const first = withAiAllowance(db, limited, paul, "grade", () => noon, async () => {
+    await gate;
+    return { data: "ok", usage };
+  });
+  const run = async () => ({ data: "ok", usage });
+  try {
+    await expect(withAiAllowance(db, limited, paul, "grade", () => noon, run)).rejects.toMatchObject({ code: "ai_busy" });
+    await expect(withAiAllowance(db, limited, { ...alex, ip: paul.ip }, "grade", () => noon, run)).rejects.toMatchObject({ code: "ai_busy" });
+  } finally {
+    finish();
+    await first;
+  }
+  await expect(withAiAllowance(db, limited, paul, "grade", () => noon, run)).rejects.toMatchObject({ code: "ai_limit" });
+});
+
+test("a failed AI call releases its slot", async () => {
+  const { db, paul } = setup();
+  await expect(withAiAllowance(db, config, paul, "grade", () => noon, async () => { throw new Error("offline"); })).rejects.toThrow("offline");
+  await expect(withAiAllowance(db, config, paul, "grade", () => noon, async () => ({ data: "ok", usage }))).resolves.toBe("ok");
 });

@@ -15,6 +15,7 @@ import { gatherMaterial } from "./ingest.ts";
 import { lanAddresses } from "./lan.ts";
 import { createLive, hostRoomSchema } from "./live.ts";
 import { dueCount, reviewSession } from "./review.ts";
+import { limitRequests, securityHeaders } from "./security.ts";
 import {
   createProfile,
   findByRecoveryCode,
@@ -36,6 +37,7 @@ export type AppOptions = {
 export function createApp({ db, env, now }: AppOptions) {
   const app = express();
   app.disable("x-powered-by");
+  app.use(securityHeaders);
   app.use(express.json({ limit: "2mb" }));
   app.use("/api", loadProfile(db, now));
 
@@ -48,6 +50,7 @@ export function createApp({ db, env, now }: AppOptions) {
 
   app.post(
     "/api/profiles",
+    limitRequests(30, 60_000, now),
     route((req, res) => {
       const { nickname } = parseBody(z.object({ nickname: nicknameSchema }), req.body);
       const row = createProfile(db, nickname, now());
@@ -57,8 +60,9 @@ export function createApp({ db, env, now }: AppOptions) {
 
   app.post(
     "/api/profiles/restore",
+    limitRequests(10, 60_000, now),
     route((req, res) => {
-      const { code } = parseBody(z.object({ code: z.string() }), req.body);
+      const { code } = parseBody(z.object({ code: z.string().max(128) }), req.body);
       const row = findByRecoveryCode(db, code);
       if (!row) throw new HttpError(404, "unknown_code", "No profile has that recovery code. Check it and try again.");
       res.json({ token: row.token, profile: profileView(row, now()) });
@@ -319,7 +323,12 @@ export function createApp({ db, env, now }: AppOptions) {
     }),
   );
 
-  const uploads = multer({ storage: multer.memoryStorage(), limits: { fileSize: 50 * 1024 * 1024, files: 20 } }).array("files", 20);
+  // Memory-backed uploads: cap total possible bytes as well as individual parts.
+  const uploads = multer({
+    storage: multer.memoryStorage(),
+    limits: { fileSize: 10 * 1024 * 1024, files: 5, fields: 5, fieldSize: 5_000_000, parts: 10 },
+  }).array("files", 5);
+  let generating = 0;
 
   app.post(
     "/api/decks/generate",
@@ -327,42 +336,49 @@ export function createApp({ db, env, now }: AppOptions) {
       const caller = aiCaller(req);
       assertAiConfigured(ai);
       checkAiAllowed(db, ai, caller, "generate", now());
-      await new Promise<void>((resolve, reject) =>
-        uploads(req, res, (err: unknown) => {
-          if (!err) return resolve();
-          const code = (err as { code?: string }).code;
-          if (code === "LIMIT_FILE_SIZE") reject(new HttpError(413, "file_too_big", "One file is over 50 MB. Split it up first."));
-          else if (code === "LIMIT_FILE_COUNT" || code === "LIMIT_UNEXPECTED_FILE") reject(new HttpError(400, "too_many_files", "Upload at most 20 files at once."));
-          else reject(err);
-        }),
-      );
-      const fields = parseBody(
-        z.object({
-          text: z.string().max(5_000_000).optional(),
-          url: z.string().max(2000).optional(),
-          title: z.string().trim().max(120).optional(),
-          count: z.coerce.number().int().min(3).max(50).default(10),
-          types: z.string().optional(),
-        }),
-        req.body ?? {},
-      );
-      const types = (fields.types ?? "").split(",").filter((t): t is (typeof questionTypes)[number] => (questionTypes as readonly string[]).includes(t));
-      // Stop the AI call if the person leaves before it's done, so no deck appears behind their back.
-      const left = new AbortController();
-      res.on("close", () => {
-        if (!res.writableFinished) left.abort();
-      });
-      const material = await gatherMaterial({ text: fields.text, url: fields.url, files: (req.files as Express.Multer.File[] | undefined) ?? [] }, ai.maxInputChars);
-      const generated = await withAiAllowance(db, ai, caller, "generate", now, () =>
-        generateQuestions({ config: ai, signal: left.signal }, { material: material.text, images: material.images, count: fields.count, types: types.length ? types : [...questionTypes] }),
-      );
-      const id = insertDeck(
-        db,
-        caller.profileId,
-        { title: fields.title || generated.title || material.sourceLabel, sourceLabel: material.sourceLabel, visibility: "private", questions: generated.questions },
-        now(),
-      );
-      res.status(201).json({ id });
+      if (generating >= 2) throw new HttpError(429, "import_busy", "Two imports are already running. Try again shortly.");
+      generating++;
+      try {
+        await new Promise<void>((resolve, reject) =>
+          uploads(req, res, (err: unknown) => {
+            if (!err) return resolve();
+            const code = (err as { code?: string }).code;
+            if (code === "LIMIT_FILE_SIZE") reject(new HttpError(413, "file_too_big", "One file is over 10 MB. Split it up first."));
+            else if (code === "LIMIT_FILE_COUNT" || code === "LIMIT_UNEXPECTED_FILE") reject(new HttpError(400, "too_many_files", "Upload at most 5 files at once."));
+            else if (code === "LIMIT_FIELD_VALUE" || code === "LIMIT_FIELD_COUNT" || code === "LIMIT_PART_COUNT") reject(new HttpError(413, "upload_too_large", "Too many or oversized upload fields."));
+            else reject(err);
+          }),
+        );
+        const fields = parseBody(
+          z.object({
+            text: z.string().max(5_000_000).optional(),
+            url: z.string().max(2000).optional(),
+            title: z.string().trim().max(120).optional(),
+            count: z.coerce.number().int().min(3).max(50).default(10),
+            types: z.string().optional(),
+          }),
+          req.body ?? {},
+        );
+        const types = (fields.types ?? "").split(",").filter((t): t is (typeof questionTypes)[number] => (questionTypes as readonly string[]).includes(t));
+        // Stop the AI call if the person leaves before it's done, so no deck appears behind their back.
+        const left = new AbortController();
+        res.on("close", () => {
+          if (!res.writableFinished) left.abort();
+        });
+        const material = await gatherMaterial({ text: fields.text, url: fields.url, files: (req.files as Express.Multer.File[] | undefined) ?? [] }, ai.maxInputChars);
+        const generated = await withAiAllowance(db, ai, caller, "generate", now, () =>
+          generateQuestions({ config: ai, signal: left.signal }, { material: material.text, images: material.images, count: fields.count, types: types.length ? types : [...questionTypes] }),
+        );
+        const id = insertDeck(
+          db,
+          caller.profileId,
+          { title: fields.title || generated.title || material.sourceLabel, sourceLabel: material.sourceLabel, visibility: "private", questions: generated.questions },
+          now(),
+        );
+        res.status(201).json({ id });
+      } finally {
+        generating--;
+      }
     }),
   );
 

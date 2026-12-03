@@ -57,7 +57,13 @@ export function aiSpendToday(db: Db, config: AiConfig, now: Date) {
   return { calls: row.calls, ...usage, usd: estimateUsd(config, usage) };
 }
 
-/** Checks the caps, runs the AI call, and records its tokens, including those spent on a failed call. */
+// The app runs in one Node process. Reserve in-flight slots before any await, so concurrent
+// requests cannot all pass the quota check before a completed call is recorded.
+type Pending = { profileId: number; ip: string; action: AiAction };
+const inFlight = new WeakMap<Db, Set<Pending>>();
+const MAX_AI_IN_FLIGHT = 4;
+
+/** Checks the caps, reserves a slot, runs the AI call and records its tokens. */
 export async function withAiAllowance<T>(
   db: Db,
   config: AiConfig,
@@ -67,6 +73,16 @@ export async function withAiAllowance<T>(
   run: () => Promise<{ data: T; usage: AiUsage }>,
 ): Promise<T> {
   checkAiAllowed(db, config, caller, action, now());
+  let pending = inFlight.get(db);
+  if (!pending) {
+    pending = new Set();
+    inFlight.set(db, pending);
+  }
+  if (pending.size >= MAX_AI_IN_FLIGHT || (!caller.admin && [...pending].some(
+    (call) => call.action === action && (call.profileId === caller.profileId || call.ip === caller.ip),
+  ))) throw new HttpError(429, "ai_busy", "An AI request is already running. Try again shortly.");
+  const reservation = { profileId: caller.profileId, ip: caller.ip, action };
+  pending.add(reservation);
   try {
     const { data, usage } = await run();
     recordAiCall(db, caller, action, usage, now());
@@ -75,5 +91,7 @@ export async function withAiAllowance<T>(
     const usage = (err as { usage?: AiUsage }).usage;
     if (usage && (usage.inputTokens || usage.outputTokens)) recordAiCall(db, caller, action, usage, now());
     throw err;
+  } finally {
+    pending.delete(reservation);
   }
 }
