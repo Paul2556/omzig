@@ -5,7 +5,7 @@ import type { ServerOptions } from "node:https";
 export type NetworkEnv = Record<string, string | undefined>;
 
 /** Explicit certificate paths win; generated local TLS is enabled after setup unless disabled. */
-export function tlsOptions(env: NetworkEnv, localDir?: string): ServerOptions | undefined {
+export function tlsOptions(env: NetworkEnv, localDir?: string): (ServerOptions & { cert: Buffer; key: Buffer }) | undefined {
   let cert = env.OMZIG_TLS_CERT?.trim();
   let key = env.OMZIG_TLS_KEY?.trim();
   if (!cert && !key && localDir && env.OMZIG_TLS_LOCAL !== "off") {

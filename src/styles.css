@@ -635,3 +635,16 @@ a { color: inherit; }
 .live-rank { margin: 0; text-align: center; font-size: 1.3rem; }
 .live-next { margin: 0; text-align: center; }
 @media (prefers-reduced-motion: reduce) { .live-chip, .live-verdict { animation: none; } }
+
+/* Host-only TLS diagnostics */
+.host-tls { display: grid; gap: 12px; padding: 18px; border: 1.5px solid var(--line); border-radius: var(--radius); background: var(--surface); min-width: 0; }
+.host-tls-head { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; }
+.host-tls-head h2 { display: flex; align-items: center; gap: 8px; margin: 0; font-size: 1.05rem; }
+.host-tls-facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(180px, 100%), 1fr)); gap: 12px; margin: 0; }
+.host-tls-facts dt { color: var(--muted); font-size: 0.85rem; }
+.host-tls-facts dd { margin: 4px 0 0; font-weight: 700; overflow-wrap: anywhere; }
+.host-tls-ok { color: var(--green); }
+.host-tls-warn { color: var(--danger); }
+.host-tls-warnings { margin: 0; padding-left: 20px; color: var(--gold); display: grid; gap: 6px; font-size: 0.9rem; }
+.host-tls-help, .host-tls > .muted { margin: 0; color: var(--muted); font-size: 0.85rem; overflow-wrap: anywhere; }
+.live-host .live-bar { flex-wrap: wrap; }

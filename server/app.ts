@@ -14,6 +14,7 @@ import { HttpError, errorHandler, parseBody, route } from "./http.ts";
 import { gatherMaterial } from "./ingest.ts";
 import { lanAddresses } from "./lan.ts";
 import { publicOrigin } from "./network.ts";
+import { tlsStatusProvider } from "./tls-status.ts";
 import { createLive, hostRoomSchema } from "./live.ts";
 import { dueCount, reviewSession } from "./review.ts";
 import {
@@ -32,9 +33,10 @@ export type AppOptions = {
   db: Db;
   env: Env;
   now: () => Date;
+  tlsStatus?: ReturnType<typeof tlsStatusProvider>;
 };
 
-export function createApp({ db, env, now }: AppOptions) {
+export function createApp({ db, env, now, tlsStatus = tlsStatusProvider(env) }: AppOptions) {
   const app = express();
   app.disable("x-powered-by");
   app.use(express.json({ limit: "2mb" }));
@@ -158,8 +160,13 @@ export function createApp({ db, env, now }: AppOptions) {
     }),
   );
 
-  app.get("/api/lan", (_req, res) => {
-    res.json({ addresses: lanAddresses(), ...(joinOrigin && { publicOrigin: joinOrigin }) });
+  app.get("/api/lan", (req, res) => {
+    const addresses = lanAddresses();
+    res.json({
+      addresses,
+      ...(joinOrigin && { publicOrigin: joinOrigin }),
+      tls: tlsStatus(now(), ["localhost", "127.0.0.1", "::1", ...addresses, req.hostname]),
+    });
   });
 
   app.get("/api/admin/status", (req, res) => {

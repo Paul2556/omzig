@@ -6,6 +6,7 @@ import { createApp } from "./app.ts";
 import { openDb } from "./db.ts";
 import { lanAddresses } from "./lan.ts";
 import { publicOrigin, tlsOptions } from "./network.ts";
+import { tlsStatusProvider } from "./tls-status.ts";
 
 const root = resolve(import.meta.dirname, "..");
 const port = Number(process.env.PORT ?? 3000);
@@ -16,7 +17,7 @@ const scheme = tls ? "https" : "http";
 const host = process.env.OMZIG_BIND_HOST?.trim() || "0.0.0.0";
 
 const db = openDb(process.env.OMZIG_DB ? resolve(process.env.OMZIG_DB) : resolve(root, "data/omzig.db"));
-const app = createApp({ db, env: process.env, now: () => new Date() });
+const app = createApp({ db, env: process.env, now: () => new Date(), tlsStatus: tlsStatusProvider(process.env, tls?.cert) });
 const httpServer = tls ? createSecureServer(tls, app) : createServer(app);
 // Reuse TCP/TLS connections for successive quiz and deck requests.
 httpServer.keepAliveTimeout = 15_000;

@@ -7,26 +7,33 @@ import { Icon } from "../components/Icon.tsx";
 import { PixelGlow } from "../components/PixelGlow.tsx";
 import { useLive, useSecondsLeft, type HostView, type Send } from "../live.ts";
 import { LiveBoard, LiveTiles, Medal } from "./LiveParts.tsx";
+import { HostTlsStatus } from "../components/HostTlsStatus.tsx";
+import { joinOrigin, type LanStatus } from "../../shared/tls-status.ts";
 
-/** The address phones open: this page's own when it was opened over Wi-Fi, else the first LAN address. */
+/** One request supplies the actual join URL and its certificate status. */
 function useJoinUrl(code: string) {
-  const local = location.hostname === "localhost" || location.hostname === "127.0.0.1";
-  const [origin, setOrigin] = useState<string | null>(local ? null : location.origin);
-  const [noWifi, setNoWifi] = useState(false);
+  const [data, setData] = useState<LanStatus | null>(null);
+  const [unavailable, setUnavailable] = useState(false);
+  const [attempt, setAttempt] = useState(0);
   useEffect(() => {
-    api<{ addresses: string[]; publicOrigin?: string }>("GET", "/api/lan")
-      .then(({ addresses, publicOrigin }) => {
-        if (publicOrigin) setOrigin(publicOrigin);
-        else if (!local) setOrigin(location.origin);
-        else if (addresses[0]) setOrigin(`${location.protocol}//${addresses[0]}${location.port ? `:${location.port}` : ""}`);
-        else {
-          setOrigin(location.origin);
-          setNoWifi(true);
-        }
-      })
-      .catch(() => setOrigin(location.origin));
-  }, [local]);
-  return { url: origin ? `${origin}/live/${code}` : null, noWifi };
+    const call = new AbortController();
+    setUnavailable(false);
+    setData(null);
+    api<LanStatus>("GET", "/api/lan", undefined, call.signal)
+      .then((result) => { if (!call.signal.aborted) setData(result); })
+      .catch(() => { if (!call.signal.aborted) setUnavailable(true); });
+    return () => call.abort();
+  }, [attempt]);
+  const resolved = data ? joinOrigin(location.origin, data.addresses, data.publicOrigin) : null;
+  const origin = resolved?.origin ?? (unavailable ? location.origin : null);
+  return {
+    url: origin ? `${origin}/live/${code}` : null,
+    noWifi: resolved?.noWifi ?? false,
+    status: data?.tls,
+    configuredOrigin: data?.publicOrigin,
+    unavailable,
+    refresh: () => setAttempt((n) => n + 1),
+  };
 }
 
 export function LiveHost() {
@@ -70,6 +77,7 @@ function HostBar({ title, mode, view, send, connection }: { title: string; mode:
           {mode === "race" ? "Race" : `Survival, ${view.lives} ${view.lives === 1 ? "life" : "lives"}`} · {view.seconds}s
         </span>
       </span>
+      <span className={location.protocol === "https:" ? "live-pill host-tls-ok" : "live-pill live-pill-warn"} title="This host browser's transport">{location.protocol === "https:" ? "HTTPS" : "HTTP"}</span>
       {connection === "lost" && <span className="live-pill live-pill-warn" role="status">Reconnecting…</span>}
       {view.phase === "podium" ? null : confirming ? (
         <span className="live-bar-actions">
@@ -86,10 +94,15 @@ function HostBar({ title, mode, view, send, connection }: { title: string; mode:
 }
 
 function Lobby({ code, view, send }: { code: string; view: HostView; send: Send }) {
-  const { url, noWifi } = useJoinUrl(code);
+  const { url, noWifi, status, configuredOrigin, unavailable, refresh } = useJoinUrl(code);
   const [qr, setQr] = useState<string | null>(null);
   useEffect(() => {
-    if (url) void QRCode.toDataURL(url, { margin: 1, width: 280, color: { dark: "#111827", light: "#ffffff" } }).then(setQr);
+    let current = true;
+    setQr(null);
+    if (url) void QRCode.toDataURL(url, { margin: 1, width: 280, color: { dark: "#111827", light: "#ffffff" } })
+      .then((value) => { if (current) setQr(value); })
+      .catch(() => { /* The written join URL remains available. */ });
+    return () => { current = false; };
   }, [url]);
   const players = view.players.filter((p) => p.connected);
 
@@ -100,7 +113,7 @@ function Lobby({ code, view, send }: { code: string; view: HostView; send: Send 
         <div className="live-join-inner">
           <div className="live-join-text">
             <p className="live-join-label">Join on your phone at</p>
-            <p className="live-join-url">{url ? url.replace(/^https?:\/\//, "") : "…"}</p>
+            <p className="live-join-url">{url ?? "…"}</p>
             <p className="live-join-label">with game code</p>
             <p className="live-code" aria-label={`Game code ${code.split("").join(" ")}`}>{code}</p>
             {noWifi && <p className="live-note">This computer isn't on Wi-Fi, so only it can join. Connect to Wi-Fi and reload.</p>}
@@ -108,6 +121,8 @@ function Lobby({ code, view, send }: { code: string; view: HostView; send: Send 
           {qr ? <img className="live-qr" src={qr} alt="QR code that opens the game" width={280} height={280} /> : <span className="live-qr" aria-hidden="true" />}
         </div>
       </section>
+
+      <HostTlsStatus hostOrigin={location.origin} join={url} status={status} configuredOrigin={configuredOrigin} unavailable={unavailable} refresh={refresh} />
 
       <section className="live-players" aria-labelledby="players-title">
         <div className="live-players-head">
